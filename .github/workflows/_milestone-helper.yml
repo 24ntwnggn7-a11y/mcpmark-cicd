@@ -1,0 +1,59 @@
+name: Milestone Helper
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_numbers:
+        description: 'Comma-separated issue numbers to assign v1.0.0 milestone to'
+        required: true
+
+jobs:
+  setup-milestone:
+    name: Create/assign v1.0.0 milestone
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Assign milestone v1.0.0
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const raw = process.env.INPUT_ISSUE_NUMBERS || '';
+            const issueNumbers = raw.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
+
+            // Find or create milestone v1.0.0
+            let milestone;
+            try {
+              const existing = await github.paginate(github.rest.repos.listMilestones, {
+                owner, repo, state: 'all', per_page: 100
+              });
+              milestone = existing.find(m => m.title === 'v1.0.0');
+            } catch (err) {
+              console.log('listMilestones failed: ' + err.message);
+            }
+
+            if (!milestone) {
+              console.log('Creating milestone v1.0.0...');
+              const res = await github.rest.repos.createMilestone({
+                owner, repo,
+                title: 'v1.0.0',
+                description: 'Version 1.0.0 milestone',
+                state: 'open'
+              });
+              milestone = res.data;
+            }
+
+            console.log('Milestone v1.0.0 has number: ' + milestone.number);
+
+            for (const num of issueNumbers) {
+              try {
+                await github.rest.issues.update({
+                  owner, repo, issue_number: num, milestone: milestone.number
+                });
+                console.log('Assigned milestone to issue #' + num);
+              } catch (err) {
+                console.error('Failed to set milestone on #' + num + ': ' + err.message);
+              }
+            }

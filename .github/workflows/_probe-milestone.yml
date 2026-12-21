@@ -1,0 +1,70 @@
+name: Octokit Milestone Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_numbers:
+        description: 'Comma-separated issue numbers to test milestone assignment on'
+        required: false
+
+jobs:
+  probe:
+    name: Probe Octokit milestone endpoints
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Full Octokit introspection
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const lines = [];
+            function walk(obj, prefix) {
+              for (const k of Object.keys(obj)) {
+                const p = prefix ? prefix + '.' + k : k;
+                const v = obj[k];
+                if (typeof v === 'function') lines.push(p + ': function');
+                else if (v && typeof v === 'object') walk(v, p);
+                else lines.push(p + ': ' + typeof v);
+              }
+            }
+            walk(github.rest, 'github.rest');
+            console.log('--- ALL REST KEYS ---');
+            console.log(lines.join('\n'));
+
+      - name: Test known milestone functions
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const results = [];
+            const candidates = [
+              { name: 'repos.createMilestone', fn: () => github.rest.repos.createMilestone },
+              { name: 'repos.listMilestones', fn: () => github.rest.repos.listMilestones },
+              { name: 'repos.milestones.create', fn: () => (github.rest.repos.milestones || {}).create },
+              { name: 'repos.milestones.list', fn: () => (github.rest.repos.milestones || {}).list },
+              { name: 'repositories.createMilestone', fn: () => (github.rest.repositories || {}).createMilestone },
+              { name: 'rest.createMilestone', fn: () => github.rest.createMilestone },
+              { name: 'issues.update (milestone param)', fn: () => github.rest.issues.update },
+              { name: 'graphql', fn: () => github.graphql },
+            ];
+            for (const c of candidates) {
+              try {
+                const val = c.fn();
+                results.push(c.name + ': ' + (val === undefined ? 'undefined' : (typeof val === 'function' ? 'function' : Object.keys(val).join(','))));
+              } catch (e) {
+                results.push(c.name + ': ERROR ' + e.message);
+              }
+            }
+            console.log(results.join('\n'));
+
+            // Try listing milestones via GraphQL query as fallback
+            try {
+              const gql = await github.graphql(`
+                query { repository(owner: "${owner}", name: "${repo}") { milestones(first: 10) { nodes { title number state } } } }
+              `);
+              console.log('GraphQL milestones: ' + JSON.stringify(gql.repository?.milestones));
+            } catch (e) {
+              console.log('GraphQL milestones failed: ' + e.message);
+            }

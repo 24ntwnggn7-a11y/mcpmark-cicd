@@ -23,25 +23,43 @@ jobs:
             const raw = process.env.INPUT_ISSUE_NUMBERS || '';
             const issueNumbers = raw.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n));
 
-            // Find or create milestone v1.0.0
+            // Probe available milestone functions
+            const probes = [
+              () => ({ name: 'repos.createMilestone', fn: github.rest.repos.createMilestone }),
+              () => ({ name: 'repos.listMilestones', fn: github.rest.repos.listMilestones }),
+              () => ({ name: 'repos.milestones.create', fn: (github.rest.repos.milestones || {}).create }),
+              () => ({ name: 'repos.milestones.list', fn: (github.rest.repos.milestones || {}).list }),
+              () => ({ name: 'repositories.createMilestone', fn: (github.rest.repositories || {}).createMilestone }),
+              () => ({ name: 'rest.createMilestone', fn: github.rest.createMilestone }),
+            ];
+            for (const p of probes) {
+              const obj = p();
+              console.log(obj.name + ': ' + typeof obj.fn);
+            }
+
+            // Find or create milestone v1.0.0 — try known variants
             let milestone;
             try {
-              const existing = await github.paginate(github.rest.repos.listMilestones, {
-                owner, repo, state: 'all', per_page: 100
-              });
-              milestone = existing.find(m => m.title === 'v1.0.0');
+              const listFn = github.rest.repos.listMilestones || (github.rest.repos.milestones && github.rest.repos.milestones.list);
+              if (listFn) {
+                const existing = await github.paginate(listFn, { owner, repo, state: 'all', per_page: 100 });
+                milestone = existing.find(m => m.title === 'v1.0.0');
+              } else {
+                console.log('No listMilestones found; skipping search');
+              }
             } catch (err) {
               console.log('listMilestones failed: ' + err.message);
             }
 
             if (!milestone) {
               console.log('Creating milestone v1.0.0...');
-              const res = await github.rest.repos.createMilestone({
-                owner, repo,
-                title: 'v1.0.0',
-                description: 'Version 1.0.0 milestone',
-                state: 'open'
-              });
+              const createFn = github.rest.repos.createMilestone
+                || (github.rest.repos.milestones && github.rest.repos.milestones.create)
+                || (github.rest.repositories && github.rest.repositories.createMilestone);
+              if (!createFn) {
+                throw new Error('No createMilestone function found among probes');
+              }
+              const res = await createFn({ owner, repo, title: 'v1.0.0', description: 'Version 1.0.0 milestone', state: 'open' });
               milestone = res.data;
             }
 
@@ -49,9 +67,7 @@ jobs:
 
             for (const num of issueNumbers) {
               try {
-                await github.rest.issues.update({
-                  owner, repo, issue_number: num, milestone: milestone.number
-                });
+                await github.rest.issues.update({ owner, repo, issue_number: num, milestone: milestone.number });
                 console.log('Assigned milestone to issue #' + num);
               } catch (err) {
                 console.error('Failed to set milestone on #' + num + ': ' + err.message);
